@@ -516,11 +516,6 @@ static int quad_update_homographies(struct quad *quad)
         corr_arr[i][3] = quad->p[i][1];
     }
 
-    if (quad->H)
-        matd_destroy(quad->H);
-    if (quad->Hinv)
-        matd_destroy(quad->Hinv);
-
     // XXX Tunable
     quad->H = homography_compute2(corr_arr);
     if (quad->H != NULL) {
@@ -531,6 +526,8 @@ static int quad_update_homographies(struct quad *quad)
         }
         matd_destroy(quad->H);
         quad->H = NULL;
+    } else {
+        quad->Hinv = NULL;
     }
     return -1;
 }
