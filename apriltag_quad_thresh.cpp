@@ -29,18 +29,22 @@ either expressed or implied, of the Regents of The University of Michigan.
 // because we use a fixed-point 16 bit integer representation with one
 // fractional bit.
 #define _USE_MATH_DEFINES
-#include <math.h>
-#include <assert.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdint.h>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <vector>
 
+extern "C" {
 #include "apriltag.h"
+#include "common/image_types.h"
+#include "common/image_u8.h"
 #include "common/image_u8x3.h"
 #include "common/zarray.h"
-#include "common/unionfind.h"
 #include "common/timeprofile.h"
-#include "common/zmaxheap.h"
 #include "common/postscript_utils.h"
 #include "common/math_util.h"
 
@@ -50,35 +54,6 @@ static inline long int random(void)
         return rand();
 }
 #endif
-
-static inline uint32_t u64hash_2(uint64_t x) {
-    return (2654435761 * x) >> 32;
-}
-
-struct uint64_zarray_entry
-{
-    uint64_t id;
-    zarray_t *cluster;
-
-    struct uint64_zarray_entry *next;
-};
-
-struct pt
-{
-    // Note: these represent 2*actual value.
-    uint16_t x, y;
-    int16_t gx, gy;
-
-    float slope;
-};
-
-struct unionfind_task
-{
-    int y0, y1;
-    int w, h, s;
-    unionfind_t *uf;
-    image_u8_t *im;
-};
 
 struct quad_task
 {
@@ -92,19 +67,6 @@ struct quad_task
     int tag_width;
     bool normal_border;
     bool reversed_border;
-};
-
-
-struct cluster_task
-{
-    int y0;
-    int y1;
-    int w;
-    int s;
-    int nclustermap;
-    unionfind_t* uf;
-    image_u8_t* im;
-    zarray_t* clusters;
 };
 
 struct minmax_task {
@@ -135,37 +97,12 @@ struct threshold_task {
     uint8_t *im_min;
 };
 
-struct remove_vertex
-{
-    int i;           // which vertex to remove?
-    int left, right; // left vertex, right vertex
-
-    double err;
-};
-
-struct segment
-{
-    int is_vertex;
-
-    // always greater than zero, but right can be > size, which denotes
-    // a wrap around back to the beginning of the points. and left < right.
-    int left, right;
-};
-
 struct line_fit_pt
 {
     double Mx, My;
     double Mxx, Myy, Mxy;
     double W; // total weight
 };
-
-struct cluster_hash
-{
-    uint32_t hash;
-    uint64_t id;
-    zarray_t* data;
-};
-
 
 // lfps contains *cumulative* moments for N points, with
 // index j reflecting points [0,j] (inclusive).
@@ -292,14 +229,10 @@ void fit_line(struct line_fit_pt *lfps, int sz, int i0, int i1, double *lineparm
         *mse = eig_small;
 }
 
-float pt_compare_angle(struct pt *a, struct pt *b) {
-    return a->slope - b->slope;
-}
-
 int err_compare_descending(const void *_a, const void *_b)
 {
-    const double *a =  _a;
-    const double *b =  _b;
+    const double *a = static_cast<const double*>(_a);
+    const double *b = static_cast<const double*>(_b);
 
     return ((*a) < (*b)) ? 1 : -1;
 }
@@ -320,10 +253,8 @@ int err_compare_descending(const void *_a, const void *_b)
   rather than pairs of clusters.) Critically, this helps keep nearby
   edges from becoming connected.
 */
-int quad_segment_maxima(apriltag_detector_t *td, zarray_t *cluster, struct line_fit_pt *lfps, int indices[4])
+int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfps, int indices[4])
 {
-    int sz = zarray_size(cluster);
-
     // ksz: when fitting points, how many points on either side do we consider?
     // (actual "kernel" width is 2ksz).
     //
@@ -341,7 +272,7 @@ int quad_segment_maxima(apriltag_detector_t *td, zarray_t *cluster, struct line_
     if (ksz < 2)
         return 0;
 
-    double *errs = malloc(sizeof(double)*sz);
+    double *errs = static_cast<double*>(malloc(sizeof(double)*sz));
 
     for (int i = 0; i < sz; i++) {
         fit_line(lfps, sz, (i + sz - ksz) % sz, (i + ksz) % sz, NULL, &errs[i], NULL);
@@ -349,7 +280,7 @@ int quad_segment_maxima(apriltag_detector_t *td, zarray_t *cluster, struct line_
 
     // apply a low-pass filter to errs
     if (1) {
-        double *y = malloc(sizeof(double)*sz);
+        double *y = static_cast<double*>(malloc(sizeof(double)*sz));
 
         // how much filter to apply?
 
@@ -371,7 +302,7 @@ int quad_segment_maxima(apriltag_detector_t *td, zarray_t *cluster, struct line_
 
         // For default values of cutoff = 0.05, sigma = 3,
         // we have fsz = 17.
-        float *f = malloc(sizeof(float)*fsz);
+        float *f = static_cast<float*>(malloc(sizeof(float)*fsz));
 
         for (int i = 0; i < fsz; i++) {
             int j = i - fsz / 2;
@@ -392,8 +323,8 @@ int quad_segment_maxima(apriltag_detector_t *td, zarray_t *cluster, struct line_
         free(f);
     }
 
-    int *maxima = malloc(sizeof(int)*sz);
-    double *maxima_errs = malloc(sizeof(double)*sz);
+    int *maxima = static_cast<int*>(malloc(sizeof(int)*sz));
+    double *maxima_errs = static_cast<double*>(malloc(sizeof(double)*sz));
     int nmaxima = 0;
 
     for (int i = 0; i < sz; i++) {
@@ -416,7 +347,7 @@ int quad_segment_maxima(apriltag_detector_t *td, zarray_t *cluster, struct line_
     int max_nmaxima = td->qtp.max_nmaxima;
 
     if (nmaxima > max_nmaxima) {
-        double *maxima_errs_copy = malloc(sizeof(double)*nmaxima);
+        double *maxima_errs_copy = static_cast<double*>(malloc(sizeof(double)*nmaxima));
         memcpy(maxima_errs_copy, maxima_errs, sizeof(double)*nmaxima);
 
         // throw out all but the best handful of maxima. Sorts descending.
@@ -503,117 +434,6 @@ int quad_segment_maxima(apriltag_detector_t *td, zarray_t *cluster, struct line_
     return 0;
 }
 
-// returns 0 if the cluster looks bad.
-int quad_segment_agg(zarray_t *cluster, struct line_fit_pt *lfps, int indices[4])
-{
-    int sz = zarray_size(cluster);
-
-    zmaxheap_t *heap = zmaxheap_create(sizeof(struct remove_vertex*));
-
-    // We will initially allocate sz rvs. We then have two types of
-    // iterations: some iterations that are no-ops in terms of
-    // allocations, and those that remove a vertex and allocate two
-    // more children.  This will happen at most (sz-4) times.  Thus we
-    // need: sz + 2*(sz-4) entries.
-
-    int rvalloc_pos = 0;
-    int rvalloc_size = 3*sz;
-    struct remove_vertex *rvalloc = calloc(rvalloc_size, sizeof(struct remove_vertex));
-
-    struct segment *segs = calloc(sz, sizeof(struct segment));
-
-    // populate with initial entries
-    for (int i = 0; i < sz; i++) {
-        struct remove_vertex *rv = &rvalloc[rvalloc_pos++];
-        rv->i = i;
-        if (i == 0) {
-            rv->left = sz-1;
-            rv->right = 1;
-        } else {
-            rv->left  = i-1;
-            rv->right = (i+1) % sz;
-        }
-
-        fit_line(lfps, sz, rv->left, rv->right, NULL, NULL, &rv->err);
-
-        zmaxheap_add(heap, &rv, -rv->err);
-
-        segs[i].left = rv->left;
-        segs[i].right = rv->right;
-        segs[i].is_vertex = 1;
-    }
-
-    int nvertices = sz;
-
-    while (nvertices > 4) {
-        assert(rvalloc_pos < rvalloc_size);
-
-        struct remove_vertex *rv;
-        float err;
-
-        int res = zmaxheap_remove_max(heap, &rv, &err);
-        if (!res)
-            return 0;
-        assert(res);
-
-        // is this remove_vertex valid? (Or has one of the left/right
-        // vertices changes since we last looked?)
-        if (!segs[rv->i].is_vertex ||
-            !segs[rv->left].is_vertex ||
-            !segs[rv->right].is_vertex) {
-            continue;
-        }
-
-        // we now merge.
-        assert(segs[rv->i].is_vertex);
-
-        segs[rv->i].is_vertex = 0;
-        segs[rv->left].right = rv->right;
-        segs[rv->right].left = rv->left;
-
-        // create the join to the left
-        if (1) {
-            struct remove_vertex *child = &rvalloc[rvalloc_pos++];
-            child->i = rv->left;
-            child->left = segs[rv->left].left;
-            child->right = rv->right;
-
-            fit_line(lfps, sz, child->left, child->right, NULL, NULL, &child->err);
-
-            zmaxheap_add(heap, &child, -child->err);
-        }
-
-        // create the join to the right
-        if (1) {
-            struct remove_vertex *child = &rvalloc[rvalloc_pos++];
-            child->i = rv->right;
-            child->left = rv->left;
-            child->right = segs[rv->right].right;
-
-            fit_line(lfps, sz, child->left, child->right, NULL, NULL, &child->err);
-
-            zmaxheap_add(heap, &child, -child->err);
-        }
-
-        // we now have one less vertex
-        nvertices--;
-    }
-
-    free(rvalloc);
-    zmaxheap_destroy(heap);
-
-    int idx = 0;
-    for (int i = 0; i < sz; i++) {
-        if (segs[i].is_vertex) {
-            indices[idx++] = i;
-        }
-    }
-
-    free(segs);
-
-    return 1;
-}
-
 /**
  * Compute statistics that allow line fit queries to be
  * efficiently computed for any contiguous range of indices.
@@ -661,110 +481,6 @@ struct line_fit_pt* compute_lfps(int sz, zarray_t* cluster, image_u8_t* im) {
         lfps[i].W = sum_W;
     }
     return lfps;
-}
-
-static inline void ptsort(struct pt *pts, int sz)
-{
-#define MAYBE_SWAP(arr,apos,bpos)                                   \
-    if (pt_compare_angle(&(arr[apos]), &(arr[bpos])) > 0) {                        \
-        tmp = arr[apos]; arr[apos] = arr[bpos]; arr[bpos] = tmp;    \
-    };
-
-    if (sz <= 1)
-        return;
-
-    if (sz == 2) {
-        struct pt tmp;
-        MAYBE_SWAP(pts, 0, 1);
-        return;
-    }
-
-    // NB: Using less-branch-intensive sorting networks here on the
-    // hunch that it's better for performance.
-    if (sz == 3) { // 3 element bubble sort is optimal
-        struct pt tmp;
-        MAYBE_SWAP(pts, 0, 1);
-        MAYBE_SWAP(pts, 1, 2);
-        MAYBE_SWAP(pts, 0, 1);
-        return;
-    }
-
-    if (sz == 4) { // 4 element optimal sorting network.
-        struct pt tmp;
-        MAYBE_SWAP(pts, 0, 1); // sort each half, like a merge sort
-        MAYBE_SWAP(pts, 2, 3);
-        MAYBE_SWAP(pts, 0, 2); // minimum value is now at 0.
-        MAYBE_SWAP(pts, 1, 3); // maximum value is now at end.
-        MAYBE_SWAP(pts, 1, 2); // that only leaves the middle two.
-        return;
-    }
-    if (sz == 5) {
-        // this 9-step swap is optimal for a sorting network, but two
-        // steps slower than a generic sort.
-        struct pt tmp;
-        MAYBE_SWAP(pts, 0, 1); // sort each half (3+2), like a merge sort
-        MAYBE_SWAP(pts, 3, 4);
-        MAYBE_SWAP(pts, 1, 2);
-        MAYBE_SWAP(pts, 0, 1);
-        MAYBE_SWAP(pts, 0, 3); // minimum element now at 0
-        MAYBE_SWAP(pts, 2, 4); // maximum element now at end
-        MAYBE_SWAP(pts, 1, 2); // now resort the three elements 1-3.
-        MAYBE_SWAP(pts, 2, 3);
-        MAYBE_SWAP(pts, 1, 2);
-        return;
-    }
-
-#undef MAYBE_SWAP
-
-    // a merge sort with temp storage.
-    // Use stack allocation for small arrays to avoid malloc overhead
-    #define STACK_BUFFER_SIZE 256
-    struct pt stack_buffer[STACK_BUFFER_SIZE];
-    struct pt *tmp;
-    const bool use_heap = sz > STACK_BUFFER_SIZE;
-    if (use_heap) {
-        tmp = malloc(sizeof(struct pt) * sz);
-    } else {
-        tmp = stack_buffer;
-    }
-
-    memcpy(tmp, pts, sizeof(struct pt) * sz);
-
-    int asz = sz/2;
-    int bsz = sz - asz;
-
-    struct pt *as = &tmp[0];
-    struct pt *bs = &tmp[asz];
-
-    ptsort(as, asz);
-    ptsort(bs, bsz);
-
-    #define MERGE(apos,bpos)                        \
-    if (pt_compare_angle(&(as[apos]), &(bs[bpos])) < 0)        \
-        pts[outpos++] = as[apos++];             \
-    else                                        \
-        pts[outpos++] = bs[bpos++];
-
-    int apos = 0, bpos = 0, outpos = 0;
-    while (apos + 8 < asz && bpos + 8 < bsz) {
-        MERGE(apos,bpos); MERGE(apos,bpos); MERGE(apos,bpos); MERGE(apos,bpos);
-        MERGE(apos,bpos); MERGE(apos,bpos); MERGE(apos,bpos); MERGE(apos,bpos);
-    }
-
-    while (apos < asz && bpos < bsz) {
-        MERGE(apos,bpos);
-    }
-
-    if (apos < asz)
-        memcpy(&pts[outpos], &as[apos], (asz-apos)*sizeof(struct pt));
-    if (bpos < bsz)
-        memcpy(&pts[outpos], &bs[bpos], (bsz-bpos)*sizeof(struct pt));
-
-    if (use_heap) {
-        free(tmp);
-    }
-
-#undef MERGE
 }
 
 // return 1 if the quad looks okay, 0 if it should be discarded
@@ -994,73 +710,6 @@ int fit_quad(
     return res;
 }
 
-#define DO_UNIONFIND2(dx, dy) if (im->buf[(y + dy)*s + x + dx] == v) unionfind_connect(uf, y*w + x, (y + dy)*w + x + dx);
-
-static void do_unionfind_first_line(unionfind_t *uf, image_u8_t *im, int w, int s)
-{
-    int y = 0;
-    uint8_t v;
-
-    for (int x = 1; x < w - 1; x++) {
-        v = im->buf[y*s + x];
-
-        if (v == 127)
-            continue;
-
-        DO_UNIONFIND2(-1, 0);
-    }
-}
-
-static void do_unionfind_line2(unionfind_t *uf, image_u8_t *im, int w, int s, int y)
-{
-    assert(y > 0);
-
-    uint8_t v_m1_m1;
-    uint8_t v_0_m1 = im->buf[(y - 1)*s];
-    uint8_t v_1_m1 = im->buf[(y - 1)*s + 1];
-    uint8_t v_m1_0;
-    uint8_t v = im->buf[y*s];
-
-    for (int x = 1; x < w - 1; x++) {
-        v_m1_m1 = v_0_m1;
-        v_0_m1 = v_1_m1;
-        v_1_m1 = im->buf[(y - 1)*s + x + 1];
-        v_m1_0 = v;
-        v = im->buf[y*s + x];
-
-        if (v == 127)
-            continue;
-
-        // (dx,dy) pairs for 8 connectivity:
-        // (-1, -1)    (0, -1)    (1, -1)
-        // (-1, 0)    (REFERENCE)
-        DO_UNIONFIND2(-1, 0);
-
-        if (x == 1 || !((v_m1_0 == v_m1_m1) && (v_m1_m1 == v_0_m1))) {
-            DO_UNIONFIND2(0, -1);
-        }
-
-        if (v == 255) {
-            if (x == 1 || !(v_m1_0 == v_m1_m1 || v_0_m1 == v_m1_m1) ) {
-                DO_UNIONFIND2(-1, -1);
-            }
-            if (!(v_0_m1 == v_1_m1)) {
-                DO_UNIONFIND2(1, -1);
-            }
-        }
-    }
-}
-#undef DO_UNIONFIND2
-
-static void do_unionfind_task2(void *p)
-{
-    struct unionfind_task *task = (struct unionfind_task*) p;
-
-    for (int y = task->y0; y < task->y1; y++) {
-        do_unionfind_line2(task->uf, task->im, task->w, task->s, y);
-    }
-}
-
 static void do_quad_task(void *p)
 {
     struct quad_task *task = (struct quad_task*) p;
@@ -1254,10 +903,10 @@ image_u8_t *threshold(apriltag_detector_t *td, image_u8_t *im)
     int tw = w / tilesz;
     int th = h / tilesz;
 
-    uint8_t *im_max = calloc(tw*th, sizeof(uint8_t));
-    uint8_t *im_min = calloc(tw*th, sizeof(uint8_t));
+    uint8_t *im_max = static_cast<uint8_t*>(calloc(tw*th, sizeof(uint8_t)));
+    uint8_t *im_min = static_cast<uint8_t*>(calloc(tw*th, sizeof(uint8_t)));
 
-    struct minmax_task *minmax_tasks = malloc(sizeof(struct minmax_task)*th);
+    struct minmax_task *minmax_tasks = static_cast<struct minmax_task*>(malloc(sizeof(struct minmax_task)*th));
     // first, collect min/max statistics for each tile
     for (int ty = 0; ty < th; ty++) {
         minmax_tasks[ty].im = im;
@@ -1274,10 +923,10 @@ image_u8_t *threshold(apriltag_detector_t *td, image_u8_t *im)
     // over larger areas. This reduces artifacts due to abrupt changes
     // in the threshold value.
     if (1) {
-        uint8_t *im_max_tmp = calloc(tw*th, sizeof(uint8_t));
-        uint8_t *im_min_tmp = calloc(tw*th, sizeof(uint8_t));
+        uint8_t *im_max_tmp = static_cast<uint8_t*>(calloc(tw*th, sizeof(uint8_t)));
+        uint8_t *im_min_tmp = static_cast<uint8_t*>(calloc(tw*th, sizeof(uint8_t)));
 
-        struct blur_task *blur_tasks = malloc(sizeof(struct blur_task)*th);
+        struct blur_task *blur_tasks = static_cast<struct blur_task*>(malloc(sizeof(struct blur_task)*th));
         for (int ty = 0; ty < th; ty++) {
             blur_tasks[ty].im = im;
             blur_tasks[ty].im_max = im_max;
@@ -1296,7 +945,7 @@ image_u8_t *threshold(apriltag_detector_t *td, image_u8_t *im)
         im_min = im_min_tmp;
     }
 
-    struct threshold_task *threshold_tasks = malloc(sizeof(struct threshold_task)*th);
+    struct threshold_task *threshold_tasks = static_cast<struct threshold_task*>(malloc(sizeof(struct threshold_task)*th));
     for (int ty = 0; ty < th; ty++) {
         threshold_tasks[ty].im = im;
         threshold_tasks[ty].threshim = threshim;
@@ -1409,8 +1058,8 @@ image_u8_t *threshold_bayer(apriltag_detector_t *td, image_u8_t *im)
 
     uint8_t *im_max[4], *im_min[4];
     for (int i = 0; i < 4; i++) {
-        im_max[i] = calloc(tw*th, sizeof(uint8_t));
-        im_min[i] = calloc(tw*th, sizeof(uint8_t));
+        im_max[i] = static_cast<uint8_t*>(calloc(tw*th, sizeof(uint8_t)));
+        im_min[i] = static_cast<uint8_t*>(calloc(tw*th, sizeof(uint8_t)));
     }
 
     for (int ty = 0; ty < th; ty++) {
@@ -1508,306 +1157,6 @@ image_u8_t *threshold_bayer(apriltag_detector_t *td, image_u8_t *im)
     timeprofile_stamp(td->tp, "threshold");
 
     return threshim;
-}
-
-unionfind_t* connected_components(apriltag_detector_t *td, image_u8_t* threshim, int w, int h, int ts) {
-    unionfind_t *uf = unionfind_create(w * h);
-
-    if (td->nthreads <= 1) {
-        do_unionfind_first_line(uf, threshim, w, ts);
-        for (int y = 1; y < h; y++) {
-            do_unionfind_line2(uf, threshim, w, ts, y);
-        }
-    } else {
-        do_unionfind_first_line(uf, threshim, w, ts);
-
-        int sz = h;
-        int chunksize = 1 + sz / (APRILTAG_TASKS_PER_THREAD_TARGET * td->nthreads);
-        struct unionfind_task *tasks = malloc(sizeof(struct unionfind_task)*(sz / chunksize + 1));
-
-        int ntasks = 0;
-
-        for (int i = 1; i < sz; i += chunksize) {
-            // each task will process [y0, y1). Note that this attaches
-            // each cell to the right and down, so row y1 *is* potentially modified.
-            //
-            // for parallelization, make sure that each task doesn't touch rows
-            // used by another thread.
-            tasks[ntasks].y0 = i;
-            tasks[ntasks].y1 = imin(sz, i + chunksize - 1);
-            tasks[ntasks].h = h;
-            tasks[ntasks].w = w;
-            tasks[ntasks].s = ts;
-            tasks[ntasks].uf = uf;
-            tasks[ntasks].im = threshim;
-
-            workerpool_add_task(td->wp, do_unionfind_task2, &tasks[ntasks]);
-            ntasks++;
-        }
-
-        workerpool_run(td->wp);
-
-        // XXX stitch together the different chunks.
-        for (int i = 1; i < ntasks; i++) {
-            do_unionfind_line2(uf, threshim, w, ts, tasks[i].y0 - 1);
-        }
-
-        free(tasks);
-    }
-    return uf;
-}
-
-zarray_t* do_gradient_clusters(image_u8_t* threshim, int ts, int y0, int y1, int w, int nclustermap, unionfind_t* uf, zarray_t* clusters) {
-    struct uint64_zarray_entry **clustermap = calloc(nclustermap, sizeof(struct uint64_zarray_entry*));
-
-    int mem_chunk_size = 2048;
-    struct uint64_zarray_entry** mem_pools = malloc(sizeof(struct uint64_zarray_entry *)*(1 + 2 * nclustermap / mem_chunk_size)); // SmodeTech: avoid memory corruption when nclustermap < mem_chunk_size
-    int mem_pool_idx = 0;
-    int mem_pool_loc = 0;
-    mem_pools[mem_pool_idx] = calloc(mem_chunk_size, sizeof(struct uint64_zarray_entry));
-
-    for (int y = y0; y < y1; y++) {
-        bool connected_last = false;
-        for (int x = 1; x < w-1; x++) {
-
-            uint8_t v0 = threshim->buf[y*ts + x];
-            if (v0 == 127) {
-                connected_last = false;
-                continue;
-            }
-
-            // XXX don't query this until we know we need it?
-            uint64_t rep0 = unionfind_get_representative(uf, y*w + x);
-            if (unionfind_get_set_size(uf, rep0) < 25) {
-                connected_last = false;
-                continue;
-            }
-
-            // whenever we find two adjacent pixels such that one is
-            // white and the other black, we add the point half-way
-            // between them to a cluster associated with the unique
-            // ids of the white and black regions.
-            //
-            // We additionally compute the gradient direction (i.e., which
-            // direction was the white pixel?) Note: if (v1-v0) == 255, then
-            // (dx,dy) points towards the white pixel. if (v1-v0) == -255, then
-            // (dx,dy) points towards the black pixel. p.gx and p.gy will thus
-            // be -255, 0, or 255.
-            //
-            // Note that any given pixel might be added to multiple
-            // different clusters. But in the common case, a given
-            // pixel will be added multiple times to the same cluster,
-            // which increases the size of the cluster and thus the
-            // computational costs.
-            //
-            // A possible optimization would be to combine entries
-            // within the same cluster.
-
-            bool connected;
-#define DO_CONN(dx, dy)                                                 \
-            if (1) {                                                    \
-                uint8_t v1 = threshim->buf[(y + dy)*ts + x + dx];       \
-                                                                        \
-                if (v0 + v1 == 255) {                                   \
-                    uint64_t rep1 = unionfind_get_representative(uf, (y + dy)*w + x + dx); \
-                    if (unionfind_get_set_size(uf, rep1) > 24) {        \
-                        uint64_t clusterid;                                 \
-                        if (rep0 < rep1)                                    \
-                            clusterid = (rep1 << 32) + rep0;                \
-                        else                                                \
-                            clusterid = (rep0 << 32) + rep1;                \
-                                                                            \
-                        /* XXX lousy hash function */                       \
-                        uint32_t clustermap_bucket = u64hash_2(clusterid) % nclustermap; \
-                        struct uint64_zarray_entry *entry = clustermap[clustermap_bucket]; \
-                        while (entry && entry->id != clusterid) {           \
-                            entry = entry->next;                            \
-                        }                                                   \
-                                                                            \
-                        if (!entry) {                                       \
-                            if (mem_pool_loc == mem_chunk_size) {           \
-                                mem_pool_loc = 0;                           \
-                                mem_pool_idx++;                             \
-                                mem_pools[mem_pool_idx] = calloc(mem_chunk_size, sizeof(struct uint64_zarray_entry)); \
-                            }                                               \
-                            entry = mem_pools[mem_pool_idx] + mem_pool_loc; \
-                            mem_pool_loc++;                                 \
-                                                                            \
-                            entry->id = clusterid;                          \
-                            entry->cluster = zarray_create(sizeof(struct pt)); \
-                            entry->next = clustermap[clustermap_bucket];    \
-                            clustermap[clustermap_bucket] = entry;          \
-                        }                                                   \
-                                                                            \
-                        struct pt p = { .x = 2*x + dx, .y = 2*y + dy, .gx = dx*((int) v1-v0), .gy = dy*((int) v1-v0)}; \
-                        zarray_add(entry->cluster, &p);                     \
-                        connected = true;                                   \
-                    }                                                   \
-                }                                                       \
-            }
-
-            // do 4 connectivity. NB: Arguments must be [-1, 1] or we'll overflow .gx, .gy
-            DO_CONN(1, 0);
-            DO_CONN(0, 1);
-
-            // do 8 connectivity
-            if (!connected_last) {
-                // Checking 1, 1 on the previous x, y, and -1, 1 on the current
-                // x, y result in duplicate points in the final list.  Only
-                // check the potential duplicate if adding this one won't
-                // create a duplicate.
-                DO_CONN(-1, 1);
-            }
-            connected = false;
-            DO_CONN(1, 1);
-            connected_last = connected;
-        }
-    }
-#undef DO_CONN
-
-    for (int i = 0; i < nclustermap; i++) {
-        int start = zarray_size(clusters);
-        for (struct uint64_zarray_entry *entry = clustermap[i]; entry; entry = entry->next) {
-            struct cluster_hash* cluster_hash = malloc(sizeof(struct cluster_hash));
-            cluster_hash->hash = u64hash_2(entry->id) % nclustermap;
-            cluster_hash->id = entry->id;
-            cluster_hash->data = entry->cluster;
-            zarray_add(clusters, &cluster_hash);
-        }
-        int end = zarray_size(clusters);
-
-        // Do a quick bubblesort on the secondary key.
-        int n = end - start;
-        for (int j = 0; j < n - 1; j++) {
-            for (int k = 0; k < n - j - 1; k++) {
-                struct cluster_hash** hash1;
-                struct cluster_hash** hash2;
-                zarray_get_volatile(clusters, start + k, &hash1);
-                zarray_get_volatile(clusters, start + k + 1, &hash2);
-                if ((*hash1)->id > (*hash2)->id) {
-                    struct cluster_hash tmp = **hash2;
-                    **hash2 = **hash1;
-                    **hash1 = tmp;
-                }
-            }
-        }
-    }
-    for (int i = 0; i <= mem_pool_idx; i++) {
-        free(mem_pools[i]);
-    }
-    free(mem_pools);
-    free(clustermap);
-
-    return clusters;
-}
-
-static void do_cluster_task(void *p)
-{
-    struct cluster_task *task = (struct cluster_task*) p;
-
-    do_gradient_clusters(task->im, task->s, task->y0, task->y1, task->w, task->nclustermap, task->uf, task->clusters);
-}
-
-zarray_t* merge_clusters(zarray_t* c1, zarray_t* c2) {
-    zarray_t* ret = zarray_create(sizeof(struct cluster_hash*));
-    zarray_ensure_capacity(ret, zarray_size(c1) + zarray_size(c2));
-
-    int i1 = 0;
-    int i2 = 0;
-    int l1 = zarray_size(c1);
-    int l2 = zarray_size(c2);
-
-    while (i1 < l1 && i2 < l2) {
-        struct cluster_hash** h1;
-        struct cluster_hash** h2;
-        zarray_get_volatile(c1, i1, &h1);
-        zarray_get_volatile(c2, i2, &h2);
-
-        if ((*h1)->hash == (*h2)->hash && (*h1)->id == (*h2)->id) {
-            zarray_add_range((*h1)->data, (*h2)->data, 0, zarray_size((*h2)->data));
-            zarray_add(ret, h1);
-            i1++;
-            i2++;
-            zarray_destroy((*h2)->data);
-            free(*h2);
-        } else if ((*h2)->hash < (*h1)->hash || ((*h2)->hash == (*h1)->hash && (*h2)->id < (*h1)->id)) {
-            zarray_add(ret, h2);
-            i2++;
-        } else {
-            zarray_add(ret, h1);
-            i1++;
-        }
-    }
-
-    zarray_add_range(ret, c1, i1, l1);
-    zarray_add_range(ret, c2, i2, l2);
-
-    zarray_destroy(c1);
-    zarray_destroy(c2);
-
-    return ret;
-}
-
-zarray_t* gradient_clusters(apriltag_detector_t *td, image_u8_t* threshim, int w, int h, int ts, unionfind_t* uf) {
-    zarray_t* clusters;
-    int nclustermap = 0.2*w*h;
-
-    int sz = h - 1;
-    int chunksize = 1 + sz / (APRILTAG_TASKS_PER_THREAD_TARGET * td->nthreads);
-    struct cluster_task *tasks = malloc(sizeof(struct cluster_task)*(sz / chunksize + 1));
-
-    int ntasks = 0;
-
-    for (int i = 1; i < sz; i += chunksize) {
-        // each task will process [y0, y1). Note that this processes
-        // each cell to the right and down.
-        tasks[ntasks].y0 = i;
-        tasks[ntasks].y1 = imin(sz, i + chunksize);
-        tasks[ntasks].w = w;
-        tasks[ntasks].s = ts;
-        tasks[ntasks].uf = uf;
-        tasks[ntasks].im = threshim;
-        tasks[ntasks].nclustermap = nclustermap/(sz / chunksize + 1);
-        tasks[ntasks].clusters = zarray_create(sizeof(struct cluster_hash*));
-
-        workerpool_add_task(td->wp, do_cluster_task, &tasks[ntasks]);
-        ntasks++;
-    }
-
-    workerpool_run(td->wp);
-
-    zarray_t** clusters_list = malloc(sizeof(zarray_t *)*ntasks);
-    for (int i = 0; i < ntasks; i++) {
-        clusters_list[i] = tasks[i].clusters;
-    }
-
-    int length = ntasks;
-    while (length > 1) {
-        int write = 0;
-        for (int i = 0; i < length - 1; i += 2) {
-            clusters_list[write] = merge_clusters(clusters_list[i], clusters_list[i + 1]);
-            write++;
-        }
-
-        if (length % 2) {
-            clusters_list[write] = clusters_list[length - 1];
-        }
-
-        length = (length >> 1) + length % 2;
-    }
-
-    clusters = zarray_create(sizeof(zarray_t*));
-    zarray_ensure_capacity(clusters, zarray_size(clusters_list[0]));
-    for (int i = 0; i < zarray_size(clusters_list[0]); i++) {
-        struct cluster_hash** hash;
-        zarray_get_volatile(clusters_list[0], i, &hash);
-        zarray_add(clusters, &(*hash)->data);
-        free(*hash);
-    }
-    zarray_destroy(clusters_list[0]);
-    free(clusters_list);
-    free(tasks);
-    return clusters;
 }
 
 zarray_t* fit_quads(apriltag_detector_t *td, int w, int h, zarray_t* clusters, image_u8_t* im) {
@@ -2014,4 +1363,5 @@ zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
     zarray_destroy(clusters);
 
     return quads;
+}
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(apriltag VERSION 3.4.5 LANGUAGES C)
+project(apriltag VERSION 3.4.5 LANGUAGES C CXX)
 
 if(POLICY CMP0077)
     cmake_policy(SET CMP0077 NEW)
@@ -7,7 +7,7 @@ endif()
 option(BUILD_SHARED_LIBS "Build shared libraries" ON)
 option(BUILD_EXAMPLES "Build example executables" ON)
 option(ASAN "Use AddressSanitizer for debug builds to detect memory issues" OFF)
-
+find_package(OpenCV REQUIRED)
 if (ASAN)
     set(ASAN_FLAGS "\
         -fsanitize=address \
@@ -33,7 +33,7 @@ endif()
 set(default_build_type "Release")
 
 SET(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
-
+set(CMAKE_CXX_STANDARD 20)
 if(WIN32)
     add_compile_definitions(WIN32_LEAN_AND_MEAN)
 endif()
@@ -56,6 +56,7 @@ if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
         )
     endif()
     add_compile_options(-Wno-shift-negative-value)
+    add_compile_options(-Wno-sign-compare)
     if(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.24.0")
       set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
     else()
@@ -72,13 +73,13 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND CMAKE_C_SIMULATE_ID MATCHES "MSVC")
 endif()
 
 aux_source_directory(common COMMON_SRC)
-set(APRILTAG_SRCS apriltag.c apriltag_pose.c apriltag_quad_thresh.c)
+set(APRILTAG_SRCS apriltag.c apriltag_pose.c apriltag_quad_thresh.cpp)
 
 # Library
 file(GLOB TAG_FILES ${CMAKE_CURRENT_SOURCE_DIR}/tag*.c)
 add_library(${PROJECT_NAME} ${APRILTAG_SRCS} ${COMMON_SRC} ${TAG_FILES})
 set_property(TARGET ${PROJECT_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
-
+target_link_libraries(${PROJECT_NAME} PUBLIC ${OpenCV_LIBS})
 if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT APPLE AND NOT CMAKE_C_SIMULATE_ID MATCHES "MSVC")
     target_link_options(${PROJECT_NAME} PRIVATE "-Wl,-z,relro,-z,now,-z,defs")
 endif()
