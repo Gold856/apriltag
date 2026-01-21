@@ -57,7 +57,7 @@ static inline long int random(void)
 
 struct quad_task
 {
-    zarray_t *clusters;
+    std::vector<std::vector<cv::Point>> *clusters;
     int cidx0, cidx1; // [cidx0, cidx1)
     zarray_t *quads;
     apriltag_detector_t *td;
@@ -438,18 +438,17 @@ int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfp
  * Compute statistics that allow line fit queries to be
  * efficiently computed for any contiguous range of indices.
  */
-struct line_fit_pt* compute_lfps(int sz, zarray_t* cluster, image_u8_t* im) {
-    struct line_fit_pt *lfps = calloc(sz, sizeof(struct line_fit_pt));
+struct line_fit_pt* compute_lfps(int sz, std::vector<cv::Point>& cluster, image_u8_t* im) {
+    struct line_fit_pt *lfps = static_cast<struct line_fit_pt*>(calloc(sz, sizeof(struct line_fit_pt)));
     double sum_Mx = 0, sum_My = 0, sum_Mxx = 0, sum_Myy = 0, sum_Mxy = 0, sum_W = 0;
 
     for (int i = 0; i < sz; i++) {
-        struct pt *p;
-        zarray_get_volatile(cluster, i, &p);
+        cv::Point& p = cluster[i];
 
-        // we now undo our fixed-point arithmetic.
-        double delta = 0.5; // adjust for pixel center bias
-        double x = p->x * .5 + delta;
-        double y = p->y * .5 + delta;
+        // adjust for parity to original impl. Pixel coords used to be multiplied by two and sometimes added by one.
+        // This used to divide by two and add 0.5.
+        double x = p.x;
+        double y = p.y;
         int ix = x, iy = y;
         double W = 1;
 
@@ -487,7 +486,7 @@ struct line_fit_pt* compute_lfps(int sz, zarray_t* cluster, image_u8_t* im) {
 int fit_quad(
         apriltag_detector_t *td,
         image_u8_t *im,
-        zarray_t *cluster,
+        std::vector<cv::Point>& cluster,
         struct quad *quad,
         int tag_width,
         bool normal_border,
@@ -501,26 +500,24 @@ int fit_quad(
 
     // compute a bounding box so that we can order the points
     // according to their angle WRT the center.
-    struct pt *p1;
-    zarray_get_volatile(cluster, 0, &p1);
-    uint16_t xmax = p1->x;
-    uint16_t xmin = p1->x;
-    uint16_t ymax = p1->y;
-    uint16_t ymin = p1->y;
-    for (int pidx = 1; pidx < zarray_size(cluster); pidx++) {
-        struct pt *p;
-        zarray_get_volatile(cluster, pidx, &p);
+    cv::Point& p1 = cluster[0];
+    uint16_t xmax = p1.x;
+    uint16_t xmin = p1.x;
+    uint16_t ymax = p1.y;
+    uint16_t ymin = p1.y;
+    for (int pidx = 1; pidx < cluster.size(); pidx++) {
+        cv::Point& p = cluster[pidx];
 
-        if (p->x > xmax) {
-            xmax = p->x;
-        } else if (p->x < xmin) {
-            xmin = p->x;
+        if (p.x > xmax) {
+            xmax = p.x;
+        } else if (p.x < xmin) {
+            xmin = p.x;
         }
 
-        if (p->y > ymax) {
-            ymax = p->y;
-        } else if (p->y < ymin) {
-            ymin = p->y;
+        if (p.y > ymax) {
+            ymax = p.y;
+        } else if (p.y < ymin) {
+            ymin = p.y;
         }
     }
 
@@ -538,16 +535,11 @@ int fit_quad(
 
     float dot = 0;
 
-    float quadrants[2][2] = {{-1*(2 << 15), 0}, {2*(2 << 15), 2 << 15}};
+    constexpr float quadrants[2][2] = {{-1*(2 << 15), 0}, {2*(2 << 15), 2 << 15}};
 
-    for (int pidx = 0; pidx < zarray_size(cluster); pidx++) {
-        struct pt *p;
-        zarray_get_volatile(cluster, pidx, &p);
-
-        float dx = p->x - cx;
-        float dy = p->y - cy;
-
-        dot += dx*p->gx + dy*p->gy;
+    auto angle = [cx, cy, quadrants](cv::Point& p) {
+        float dx = p.x - cx;
+        float dy = p.y - cy;
 
         float quadrant = quadrants[dy > 0][dx > 0];
         if (dy < 0) {
@@ -560,8 +552,8 @@ int fit_quad(
             dx = dy;
             dy = -tmp;
         }
-        p->slope = quadrant + dy/dx;
-    }
+        return quadrant + dy/dx;
+    };
 
     // Ensure that the black border is inside the white border.
     quad->reversed_border = dot < 0;
@@ -574,19 +566,15 @@ int fit_quad(
 
     // we now sort the points according to theta. This is a prepatory
     // step for segmenting them into four lines.
-    if (1) {
-        ptsort((struct pt*) cluster->data, zarray_size(cluster));
-    }
+    std::sort(cluster.begin(), cluster.end(),
+              [&](auto a, auto b) { return angle(a) < angle(b); });
 
-    int sz = zarray_size(cluster);
+    int sz = cluster.size();
     struct line_fit_pt *lfps = compute_lfps(sz, cluster, im);
 
     int indices[4];
     if (1) {
-        if (!quad_segment_maxima(td, cluster, lfps, indices))
-            goto finish;
-    } else {
-        if (!quad_segment_agg(cluster, lfps, indices))
+        if (!quad_segment_maxima(td, sz, lfps, indices))
             goto finish;
     }
 
@@ -714,17 +702,14 @@ static void do_quad_task(void *p)
 {
     struct quad_task *task = (struct quad_task*) p;
 
-    zarray_t *clusters = task->clusters;
+    std::vector<std::vector<cv::Point>> &clusters = *(task->clusters);
     zarray_t *quads = task->quads;
     apriltag_detector_t *td = task->td;
     int w = task->w, h = task->h;
 
     for (int cidx = task->cidx0; cidx < task->cidx1; cidx++) {
-
-        zarray_t **cluster;
-        zarray_get_volatile(clusters, cidx, &cluster);
-
-        if (zarray_size(*cluster) < td->qtp.min_cluster_pixels)
+        std::vector<cv::Point>& cluster = clusters[cidx];
+        if (cluster.size() < td->qtp.min_cluster_pixels)
             continue;
 
         // a cluster should contain only boundary points around the
@@ -733,14 +718,13 @@ static void do_quad_task(void *p)
         // fit quads to.) A typical point along an edge is added two
         // times (because it has 2 unique neighbors). The maximum
         // perimeter is 2w+2h.
-        if (zarray_size(*cluster) > 2*(2*w+2*h)) {
+        if (cluster.size() > 2*(2*w+2*h)) {
             continue;
         }
 
         struct quad quad;
-        memset(&quad, 0, sizeof(struct quad));
 
-        if (fit_quad(td, task->im, *cluster, &quad, task->tag_width, task->normal_border, task->reversed_border)) {
+        if (fit_quad(td, task->im, cluster, &quad, task->tag_width, task->normal_border, task->reversed_border)) {
             pthread_mutex_lock(&td->mutex);
             zarray_add(quads, &quad);
             pthread_mutex_unlock(&td->mutex);
@@ -1159,7 +1143,7 @@ image_u8_t *threshold_bayer(apriltag_detector_t *td, image_u8_t *im)
     return threshim;
 }
 
-zarray_t* fit_quads(apriltag_detector_t *td, int w, int h, zarray_t* clusters, image_u8_t* im) {
+zarray_t* fit_quads(apriltag_detector_t *td, int w, int h, std::vector<std::vector<cv::Point>>& clusters, image_u8_t* im) {
     zarray_t *quads = zarray_create(sizeof(struct quad));
 
     bool normal_border = false;
@@ -1180,9 +1164,9 @@ zarray_t* fit_quads(apriltag_detector_t *td, int w, int h, zarray_t* clusters, i
         min_tag_width = 3;
     }
 
-    int sz = zarray_size(clusters);
+    int sz = clusters.size();
     int chunksize = 1 + sz / (APRILTAG_TASKS_PER_THREAD_TARGET * td->nthreads);
-    struct quad_task *tasks = malloc(sizeof(struct quad_task)*(sz / chunksize + 1));
+    struct quad_task *tasks = static_cast<struct quad_task*>(malloc(sizeof(struct quad_task)*(sz / chunksize + 1)));
 
     int ntasks = 0;
     for (int i = 0; i < sz; i += chunksize) {
@@ -1192,7 +1176,7 @@ zarray_t* fit_quads(apriltag_detector_t *td, int w, int h, zarray_t* clusters, i
         tasks[ntasks].h = h;
         tasks[ntasks].w = w;
         tasks[ntasks].quads = quads;
-        tasks[ntasks].clusters = clusters;
+        tasks[ntasks].clusters = &clusters;
         tasks[ntasks].im = im;
         tasks[ntasks].tag_width = min_tag_width;
         tasks[ntasks].normal_border = normal_border;
@@ -1217,91 +1201,31 @@ zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
     int w = im->width, h = im->height;
 
     image_u8_t *threshim = threshold(td, im);
-    int ts = threshim->stride;
 
     if (td->debug)
         image_u8_write_pnm(threshim, "debug_threshold.pnm");
 
-
-    ////////////////////////////////////////////////////////
-    // step 2. find connected components.
-    unionfind_t* uf = connected_components(td, threshim, w, h, ts);
-
-    // make segmentation image.
-    if (td->debug) {
-        image_u8x3_t *d = image_u8x3_create(w, h);
-
-        uint32_t *colors = (uint32_t*) calloc(w*h, sizeof(*colors));
-
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                uint32_t v = unionfind_get_representative(uf, y*w+x);
-
-                if ((int)unionfind_get_set_size(uf, v) < td->qtp.min_cluster_pixels)
-                    continue;
-
-                uint32_t color = colors[v];
-                uint8_t r = color >> 16,
-                    g = color >> 8,
-                    b = color;
-
-                if (color == 0) {
-                    const int bias = 50;
-                    r = bias + (random() % (200-bias));
-                    g = bias + (random() % (200-bias));
-                    b = bias + (random() % (200-bias));
-                    colors[v] = (r << 16) | (g << 8) | b;
-                }
-
-                d->buf[y*d->stride + 3*x + 0] = r;
-                d->buf[y*d->stride + 3*x + 1] = g;
-                d->buf[y*d->stride + 3*x + 2] = b;
-            }
-        }
-
-        free(colors);
-
-        image_u8x3_write_pnm(d, "debug_segmentation.pnm");
-        image_u8x3_destroy(d);
-    }
-
-
-    timeprofile_stamp(td->tp, "unionfind");
-
-    zarray_t* clusters = gradient_clusters(td, threshim, w, h, ts, uf);
+    /////////////////// compute marker candidates by detecting contours
+    std::vector<std::vector<cv::Point>> contours;
+    cv::Mat thresImage(h, w, CV_8UC1, threshim->buf, threshim->stride);
+    cv::findContours(thresImage, contours, cv::noArray(), cv::RETR_LIST,
+                     cv::CHAIN_APPROX_NONE);
 
     if (td->debug) {
-        image_u8x3_t *d = image_u8x3_create(w, h);
-
-        for (int i = 0; i < zarray_size(clusters); i++) {
-            zarray_t *cluster;
-            zarray_get(clusters, i, &cluster);
-
-            uint32_t r, g, b;
-
-            if (1) {
-                const int bias = 50;
-                r = bias + (random() % (200-bias));
-                g = bias + (random() % (200-bias));
-                b = bias + (random() % (200-bias));
-            }
-
-            for (int j = 0; j < zarray_size(cluster); j++) {
-                struct pt *p;
-                zarray_get_volatile(cluster, j, &p);
-
-                int x = p->x / 2;
-                int y = p->y / 2;
-                d->buf[y*d->stride + 3*x + 0] = r;
-                d->buf[y*d->stride + 3*x + 1] = g;
-                d->buf[y*d->stride + 3*x + 2] = b;
-            }
+        cv::Mat dst(h, w, CV_8UC3);
+        cv::cvtColor(thresImage, dst, cv::COLOR_GRAY2RGB);
+        for (int idx = 0; idx < contours.size(); idx++) {
+            cv::Scalar color(rand() & 255, rand() & 255, rand() & 255);
+            cv::drawContours(dst, contours, idx, color, 1);
         }
-
-        image_u8x3_write_pnm(d, "debug_clusters.pnm");
-        image_u8x3_destroy(d);
+        printf("Detected %zu contours\n", contours.size());
+        image_u8x3_t img = {
+            .width = dst.cols,
+            .height = dst.rows,
+            .stride = static_cast<int32_t>(dst.cols * dst.elemSize()),
+            .buf = dst.data};
+        image_u8x3_write_pnm(&img, "debug_clusters.pnm");
     }
-
 
     image_u8_destroy(threshim);
     timeprofile_stamp(td->tp, "make clusters");
@@ -1309,9 +1233,10 @@ zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
     ////////////////////////////////////////////////////////
     // step 3. process each connected component.
 
-    zarray_t* quads = fit_quads(td, w, h, clusters, im);
+    zarray_t* quads = fit_quads(td, w, h, contours, im);
 
     if (td->debug) {
+        printf("Fitted %d quads\n", zarray_size(quads));
         FILE *f = fopen("debug_lines.ps", "w");
         fprintf(f, "%%!PS\n\n");
 
@@ -1352,15 +1277,6 @@ zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
     }
 
     timeprofile_stamp(td->tp, "fit quads to clusters");
-
-    unionfind_destroy(uf);
-
-    for (int i = 0; i < zarray_size(clusters); i++) {
-        zarray_t *cluster;
-        zarray_get(clusters, i, &cluster);
-        zarray_destroy(cluster);
-    }
-    zarray_destroy(clusters);
 
     return quads;
 }

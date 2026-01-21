@@ -1,0 +1,17 @@
+{
+  "$schema": "https://cmake.org/cmake/help/latest/_downloads/3e2d73bff478d88a7de0de736ba5e361/schema.json",
+  "version": 8,
+  "configurePresets": [
+    {
+      "name": "default",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "BUILD_PYTHON_WRAPPER": false,
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "BUILD_SHARED_LIBS": false,
+        "CMAKE_BUILD_TYPE": "Release",
+        "OpenCV_DIR": "D:/opencv/build-arm"
+      }
+    }
+  ]
+}
