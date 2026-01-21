@@ -28,6 +28,7 @@ either expressed or implied, of the Regents of The University of Michigan.
 // limitation: image size must be <32768 in width and height. This is
 // because we use a fixed-point 16 bit integer representation with one
 // fractional bit.
+#include <malloc.h>
 #define _USE_MATH_DEFINES
 #include <cassert>
 #include <cmath>
@@ -272,15 +273,14 @@ int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfp
     if (ksz < 2)
         return 0;
 
-    double *errs = static_cast<double*>(malloc(sizeof(double)*sz));
+    double *errs = static_cast<double*>(alloca(sizeof(double)*sz));
 
     for (int i = 0; i < sz; i++) {
         fit_line(lfps, sz, (i + sz - ksz) % sz, (i + ksz) % sz, NULL, &errs[i], NULL);
     }
 
     // apply a low-pass filter to errs
-    if (1) {
-        double *y = static_cast<double*>(malloc(sizeof(double)*sz));
+        double *y = static_cast<double*>(alloca(sizeof(double)*sz));
 
         // how much filter to apply?
 
@@ -302,7 +302,7 @@ int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfp
 
         // For default values of cutoff = 0.05, sigma = 3,
         // we have fsz = 17.
-        float *f = static_cast<float*>(malloc(sizeof(float)*fsz));
+        float *f = static_cast<float*>(alloca(sizeof(float)*fsz));
 
         for (int i = 0; i < fsz; i++) {
             int j = i - fsz / 2;
@@ -318,28 +318,21 @@ int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfp
             y[iy] = acc;
         }
 
-        memcpy(errs, y, sizeof(double)*sz);
-        free(y);
-        free(f);
-    }
 
-    int *maxima = static_cast<int*>(malloc(sizeof(int)*sz));
-    double *maxima_errs = static_cast<double*>(malloc(sizeof(double)*sz));
+    int *maxima = static_cast<int*>(alloca(sizeof(int)*sz));
+    double *maxima_errs = static_cast<double*>(alloca(sizeof(double)*sz));
     int nmaxima = 0;
 
     for (int i = 0; i < sz; i++) {
-        if (errs[i] > errs[(i+1)%sz] && errs[i] > errs[(i+sz-1)%sz]) {
+        if (y[i] > y[(i+1)%sz] && y[i] > y[(i+sz-1)%sz]) {
             maxima[nmaxima] = i;
-            maxima_errs[nmaxima] = errs[i];
+            maxima_errs[nmaxima] = y[i];
             nmaxima++;
         }
     }
-    free(errs);
 
     // if we didn't get at least 4 maxima, we can't fit a quad.
     if (nmaxima < 4){
-        free(maxima);
-        free(maxima_errs);
         return 0;
     }
 
@@ -347,7 +340,7 @@ int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfp
     int max_nmaxima = td->qtp.max_nmaxima;
 
     if (nmaxima > max_nmaxima) {
-        double *maxima_errs_copy = static_cast<double*>(malloc(sizeof(double)*nmaxima));
+        double *maxima_errs_copy = static_cast<double*>(alloca(sizeof(double)*nmaxima));
         memcpy(maxima_errs_copy, maxima_errs, sizeof(double)*nmaxima);
 
         // throw out all but the best handful of maxima. Sorts descending.
@@ -361,9 +354,7 @@ int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfp
             maxima[out++] = maxima[in];
         }
         nmaxima = out;
-        free(maxima_errs_copy);
     }
-    free(maxima_errs);
 
     int best_indices[4];
     double best_error = HUGE_VALF;
@@ -420,8 +411,6 @@ int quad_segment_maxima(apriltag_detector_t *td, int sz, struct line_fit_pt *lfp
             }
         }
     }
-
-    free(maxima);
 
     if (best_error == HUGE_VALF)
         return 0;
