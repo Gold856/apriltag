@@ -436,8 +436,8 @@ struct line_fit_pt* compute_lfps(int sz, std::vector<cv::Point>& cluster, image_
 
         // adjust for parity to original impl. Pixel coords used to be multiplied by two and sometimes added by one.
         // This used to divide by two and add 0.5.
-        double x = p.x;
-        double y = p.y;
+        double x = p.x + 1;
+        double y = p.y + 1;
         int ix = x, iy = y;
         double W = 1;
 
@@ -482,6 +482,9 @@ int fit_quad(
         bool reversed_border) {
     int res = 0;
 
+    std::vector<cv::Point> approxCurve;
+    cv::approxPolyDP(cluster, approxCurve, cluster.size() * 0.05, true);
+    if (approxCurve.size() != 4 || !cv::isContourConvex(approxCurve)) return 0;
     /////////////////////////////////////////////////////////////
     // Step 1. Sort points so they wrap around the center of the
     // quad. We will constrain our quad fit to simply partition this
