@@ -483,7 +483,7 @@ int fit_quad(
     int res = 0;
 
     std::vector<cv::Point> approxCurve;
-    cv::approxPolyDP(cluster, approxCurve, cluster.size() * 0.04, true);
+    cv::approxPolyDP(cluster, approxCurve, cluster.size() * 0.03, true);
     if (approxCurve.size() != 4 || !cv::isContourConvex(approxCurve)) return 0;
     /////////////////////////////////////////////////////////////
     // Step 1. Sort points so they wrap around the center of the
