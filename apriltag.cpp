@@ -30,6 +30,9 @@ of the authors and should not be interpreted as representing official policies,
 either expressed or implied, of the Regents of The University of Michigan.
 */
 
+#include <cstddef>
+#include <vector>
+extern "C" {
 #include "apriltag.h"
 
 #define _USE_MATH_DEFINES
@@ -54,7 +57,7 @@ either expressed or implied, of the Regents of The University of Michigan.
 #include "apriltag_math.h"
 
 #include "common/postscript_utils.h"
-
+}
 #ifdef _WIN32
 static inline void srandom(unsigned int seed)
 {
@@ -69,7 +72,7 @@ static inline long int random(void)
 
 #define APRILTAG_U64_ONE ((uint64_t) 1)
 
-extern zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im);
+extern std::vector<struct quad> apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *vector);
 
 // Regresses a model of the form:
 // intensity(x,y) = C0*x + C1*y + CC2
@@ -152,14 +155,14 @@ static void quad_destroy(struct quad *quad)
     free(quad);
 }
 
-static struct quad *quad_copy(struct quad *quad)
+static struct quad *quad_copy(struct quad& quad)
 {
-    struct quad *q = calloc(1, sizeof(struct quad));
-    memcpy(q, quad, sizeof(struct quad));
-    if (quad->H)
-        q->H = matd_copy(quad->H);
-    if (quad->Hinv)
-        q->Hinv = matd_copy(quad->Hinv);
+    struct quad *q = static_cast<struct quad*>(calloc(1, sizeof(struct quad)));
+    memcpy(q, &quad, sizeof(struct quad));
+    if (quad.H)
+        q->H = matd_copy(quad.H);
+    if (quad.Hinv)
+        q->Hinv = matd_copy(quad.Hinv);
     return q;
 }
 
@@ -217,7 +220,7 @@ static void quick_decode_init(apriltag_family_t *family, int maxhamming)
         return;
     }
 
-    struct quick_decode *qd = calloc(1, sizeof(struct quick_decode));
+    struct quick_decode *qd = static_cast<struct quick_decode*>(calloc(1, sizeof(struct quick_decode)));
     if (!qd) {
         debug_print("Memory allocation failed\n");
         return;
@@ -237,12 +240,12 @@ static void quick_decode_init(apriltag_family_t *family, int maxhamming)
     }
 
     for (int i = 0; i < NUM_CHUNKS; i++) {
-        qd->chunk_offsets[i] = calloc(qd->capacity + 1, sizeof(uint16_t));
+        qd->chunk_offsets[i] = static_cast<uint16_t*>(calloc(qd->capacity + 1, sizeof(uint16_t)));
         if (!qd->chunk_offsets[i]) {
             debug_print("Memory allocation failed\n");
             goto fail;
         }
-        qd->chunk_ids[i] = calloc(qd->ncodes, sizeof(uint16_t));
+        qd->chunk_ids[i] = static_cast<uint16_t*>(calloc(qd->ncodes, sizeof(uint16_t)));
         if (!qd->chunk_ids[i]) {
             debug_print("Memory allocation failed\n");
             goto fail;
@@ -269,7 +272,7 @@ static void quick_decode_init(apriltag_family_t *family, int maxhamming)
     uint16_t *cursors[NUM_CHUNKS];
     memset(cursors, 0, sizeof(cursors));
     for (int i = 0; i < NUM_CHUNKS; i++) {
-        cursors[i] = malloc((qd->capacity + 1) * sizeof(uint16_t));
+        cursors[i] = static_cast<uint16_t*>(malloc((qd->capacity + 1) * sizeof(uint16_t)));
         if (cursors[i] == NULL) {
             debug_print("Memory allocation failed\n");
             for (int j = 0; j < NUM_CHUNKS; j++)
@@ -417,7 +420,7 @@ void apriltag_detector_destroy(apriltag_detector_t *td)
 struct quad_decode_task
 {
     int i0, i1;
-    zarray_t *quads;
+    std::vector<struct quad> *quads;
     apriltag_detector_t *td;
 
     image_u8_t *im;
@@ -499,11 +502,12 @@ static matd_t* homography_compute2(double c[4][4]) {
         }
         A[col*9 + 8] = (A[col*9 + 8] - sum)/A[col*9 + col];
     }
-    return matd_create_data(3, 3, (double[]) { A[8], A[17], A[26], A[35], A[44], A[53], A[62], A[71], 1 });
+    double r[]={ A[8], A[17], A[26], A[35], A[44], A[53], A[62], A[71], 1 }; 
+    return matd_create_data(3, 3, r);
 }
 
 // returns non-zero if an error occurs (i.e., H has no inverse)
-static int quad_update_homographies(struct quad *quad)
+static int quad_update_homographies(struct quad& quad)
 {
     //zarray_t *correspondences = zarray_create(sizeof(float[4]));
 
@@ -512,22 +516,22 @@ static int quad_update_homographies(struct quad *quad)
     for (int i = 0; i < 4; i++) {
         corr_arr[i][0] = (i==0 || i==3) ? -1 : 1;
         corr_arr[i][1] = (i==0 || i==1) ? -1 : 1;
-        corr_arr[i][2] = quad->p[i][0];
-        corr_arr[i][3] = quad->p[i][1];
+        corr_arr[i][2] = quad.p[i][0];
+        corr_arr[i][3] = quad.p[i][1];
     }
 
     // XXX Tunable
-    quad->H = homography_compute2(corr_arr);
-    if (quad->H != NULL) {
-        quad->Hinv = matd_inverse(quad->H);
-        if (quad->Hinv != NULL) {
+    quad.H = homography_compute2(corr_arr);
+    if (quad.H != NULL) {
+        quad.Hinv = matd_inverse(quad.H);
+        if (quad.Hinv != NULL) {
 	    // Success!
             return 0;
         }
-        matd_destroy(quad->H);
-        quad->H = NULL;
+        matd_destroy(quad.H);
+        quad.H = NULL;
     } else {
-        quad->Hinv = NULL;
+        quad.Hinv = NULL;
     }
     return -1;
 }
@@ -549,7 +553,7 @@ static double value_for_pixel(image_u8_t *im, double px, double py) {
 }
 
 static void sharpen(apriltag_detector_t* td, double* values, int size) {
-    double *sharpened = malloc(sizeof(double)*size*size);
+    double *sharpened = static_cast<double*>(malloc(sizeof(double)*size*size));
     double kernel[9] = {
         0, -1, 0,
         -1, 4, -1,
@@ -604,12 +608,12 @@ static float quad_decode(apriltag_detector_t* td, apriltag_family_t *family, ima
         0,
 
         // right white column
-        family->width_at_border + 0.5, .5,
+        static_cast<float>(family->width_at_border + 0.5), .5,
         0, 1,
         1,
 
         // right black column
-        family->width_at_border - 0.5, .5,
+        static_cast<float>(family->width_at_border - 0.5), .5,
         0, 1,
         0,
 
@@ -624,12 +628,12 @@ static float quad_decode(apriltag_detector_t* td, apriltag_family_t *family, ima
         0,
 
         // bottom white row
-        0.5, family->width_at_border + 0.5,
+        0.5, static_cast<float>(family->width_at_border + 0.5),
         1, 0,
         1,
 
         // bottom black row
-        0.5, family->width_at_border - 0.5,
+        0.5, static_cast<float>(family->width_at_border - 0.5),
         1, 0,
         0
 
@@ -698,7 +702,7 @@ static float quad_decode(apriltag_detector_t* td, apriltag_family_t *family, ima
     float black_score = 0, white_score = 0;
     float black_score_count = 1, white_score_count = 1;
 
-    double *values = calloc(family->total_width*family->total_width, sizeof(double));
+    double *values = static_cast<double*>(calloc(family->total_width*family->total_width, sizeof(double)));
 
     int min_coord = (family->width_at_border - family->total_width)/2;
     for (uint32_t i = 0; i < family->nbits; i++) {
@@ -755,7 +759,7 @@ static float quad_decode(apriltag_detector_t* td, apriltag_family_t *family, ima
     return fmin(white_score / white_score_count, black_score / black_score_count);
 }
 
-static void refine_edges(apriltag_detector_t *td, image_u8_t *im_orig, struct quad *quad)
+static void refine_edges(apriltag_detector_t *td, image_u8_t *im_orig, struct quad& quad)
 {
     double lines[4][4]; // for each line, [Ex Ey nx ny]
 
@@ -763,13 +767,13 @@ static void refine_edges(apriltag_detector_t *td, image_u8_t *im_orig, struct qu
         int a = edge, b = (edge + 1) & 3; // indices of the end points.
 
         // compute the normal to the current line estimate
-        double nx = quad->p[b][1] - quad->p[a][1];
-        double ny = -quad->p[b][0] + quad->p[a][0];
+        double nx = quad.p[b][1] - quad.p[a][1];
+        double ny = -quad.p[b][0] + quad.p[a][0];
         double mag = sqrt(nx*nx + ny*ny);
         nx /= mag;
         ny /= mag;
 
-        if (quad->reversed_border) {
+        if (quad.reversed_border) {
             nx = -nx;
             ny = -ny;
         }
@@ -787,8 +791,8 @@ static void refine_edges(apriltag_detector_t *td, image_u8_t *im_orig, struct qu
             // sampling *right* at the corners, since those points are
             // the least reliable.
             double alpha = (1.0 + s) / (nsamples + 1);
-            double x0 = alpha*quad->p[a][0] + (1-alpha)*quad->p[b][0];
-            double y0 = alpha*quad->p[a][1] + (1-alpha)*quad->p[b][1];
+            double x0 = alpha*quad.p[a][0] + (1-alpha)*quad.p[b][0];
+            double y0 = alpha*quad.p[a][1] + (1-alpha)*quad.p[b][1];
 
             // search along the normal to this line, looking at the
             // gradients along the way. We're looking for a strong
@@ -921,8 +925,8 @@ static void refine_edges(apriltag_detector_t *td, image_u8_t *im_orig, struct qu
 
             // Compute intersection. Note that line i represents the line from corner i to (i+1)&3, so
 	    // the intersection of line i with line (i+1)&3 represents corner (i+1)&3.
-            quad->p[(i+1)&3][0] = lines[i][0] + L0*A00;
-            quad->p[(i+1)&3][1] = lines[i][1] + L0*A10;
+            quad.p[(i+1)&3][0] = lines[i][0] + L0*A00;
+            quad.p[(i+1)&3][1] = lines[i][1] + L0*A10;
         } else {
             // this is a bad sign. We'll just keep the corner we had.
 //            debug_print("bad det: %15f %15f %15f %15f %15f\n", A00, A11, A10, A01, det);
@@ -935,10 +939,9 @@ static void quad_decode_task(void *_u)
     struct quad_decode_task *task = (struct quad_decode_task*) _u;
     apriltag_detector_t *td = task->td;
     image_u8_t *im = task->im;
-
+    std::vector<struct quad>& quads = *task->quads;
     for (int quadidx = task->i0; quadidx < task->i1; quadidx++) {
-        struct quad *quad_original;
-        zarray_get_volatile(task->quads, quadidx, &quad_original);
+        struct quad& quad_original = quads[quadidx];
 
         // refine edges is not dependent upon the tag family, thus
         // apply this optimization BEFORE the other work.
@@ -955,7 +958,7 @@ static void quad_decode_task(void *_u)
             apriltag_family_t *family;
             zarray_get(td->tag_families, famidx, &family);
 
-            if (family->reversed_border != quad_original->reversed_border) {
+            if (family->reversed_border != quad_original.reversed_border) {
                 continue;
             }
 
@@ -968,7 +971,7 @@ static void quad_decode_task(void *_u)
             float decision_margin = quad_decode(td, family, im, quad, &res, task->im_samples);
 
             if (decision_margin >= 0 && res.hamming < 255) {
-                apriltag_detection_t *det = calloc(1, sizeof(apriltag_detection_t));
+                apriltag_detection_t *det = static_cast<apriltag_detection_t*>(calloc(1, sizeof(apriltag_detection_t)));
 
                 det->family = family;
                 det->id = res.id;
@@ -1040,8 +1043,7 @@ static int prefer_smaller(int pref, double q0, double q1)
     // no preference
     return 0;
 }
-
-zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
+extern "C" zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
 {
     if (zarray_size(td->tag_families) == 0) {
         zarray_t *s = zarray_create(sizeof(apriltag_detection_t*));
@@ -1127,18 +1129,17 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
     if (td->debug)
         image_u8_write_pnm(quad_im, "debug_preprocess.pnm");
 
-    zarray_t *quads = apriltag_quad_thresh(td, quad_im);
+    std::vector<struct quad> quads = apriltag_quad_thresh(td, quad_im);
 
     // adjust centers of pixels so that they correspond to the
     // original full-resolution image.
     if (td->quad_decimate > 1) {
-        for (int i = 0; i < zarray_size(quads); i++) {
-            struct quad *q;
-            zarray_get_volatile(quads, i, &q);
+        for (int i = 0; i < quads.size(); i++) {
+            struct quad& q = quads[i];
 
             for (int j = 0; j < 4; j++) {
-                q->p[j][0] *= td->quad_decimate;
-                q->p[j][1] *= td->quad_decimate;
+                q.p[j][0] *= td->quad_decimate;
+                q.p[j][1] *= td->quad_decimate;
             }
         }
     }
@@ -1148,7 +1149,7 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
 
     zarray_t *detections = zarray_create(sizeof(apriltag_detection_t*));
 
-    td->nquads = zarray_size(quads);
+    td->nquads = quads.size();
 
     timeprofile_stamp(td->tp, "quads");
 
@@ -1159,17 +1160,16 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
 
         srandom(0);
 
-        for (int i = 0; i < zarray_size(quads); i++) {
-            struct quad *quad;
-            zarray_get_volatile(quads, i, &quad);
+        for (int i = 0; i < quads.size(); i++) {
+            struct quad& quad = quads[i];
 
             const int bias = 100;
             int color = bias + (random() % (255-bias));
 
-            image_u8_draw_line(im_quads, quad->p[0][0], quad->p[0][1], quad->p[1][0], quad->p[1][1], color, 1);
-            image_u8_draw_line(im_quads, quad->p[1][0], quad->p[1][1], quad->p[2][0], quad->p[2][1], color, 1);
-            image_u8_draw_line(im_quads, quad->p[2][0], quad->p[2][1], quad->p[3][0], quad->p[3][1], color, 1);
-            image_u8_draw_line(im_quads, quad->p[3][0], quad->p[3][1], quad->p[0][0], quad->p[0][1], color, 1);
+            image_u8_draw_line(im_quads, quad.p[0][0], quad.p[0][1], quad.p[1][0], quad.p[1][1], color, 1);
+            image_u8_draw_line(im_quads, quad.p[1][0], quad.p[1][1], quad.p[2][0], quad.p[2][1], color, 1);
+            image_u8_draw_line(im_quads, quad.p[2][0], quad.p[2][1], quad.p[3][0], quad.p[3][1], color, 1);
+            image_u8_draw_line(im_quads, quad.p[3][0], quad.p[3][1], quad.p[0][0], quad.p[0][1], color, 1);
         }
 
         image_u8_write_pnm(im_quads, "debug_quads_raw.pnm");
@@ -1181,15 +1181,15 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
     if (1) {
         image_u8_t *im_samples = td->debug ? image_u8_copy(im_orig) : NULL;
 
-        int chunksize = 1 + zarray_size(quads) / (APRILTAG_TASKS_PER_THREAD_TARGET * td->nthreads);
+        int chunksize = 1 + quads.size() / (APRILTAG_TASKS_PER_THREAD_TARGET * td->nthreads);
 
-        struct quad_decode_task *tasks = malloc(sizeof(struct quad_decode_task)*(zarray_size(quads) / chunksize + 1));
+        struct quad_decode_task *tasks = static_cast<struct quad_decode_task*>(malloc(sizeof(struct quad_decode_task)*(quads.size() / chunksize + 1)));
 
         int ntasks = 0;
-        for (int i = 0; i < zarray_size(quads); i+= chunksize) {
+        for (int i = 0; i < quads.size(); i+= chunksize) {
             tasks[ntasks].i0 = i;
-            tasks[ntasks].i1 = imin(zarray_size(quads), i + chunksize);
-            tasks[ntasks].quads = quads;
+            tasks[ntasks].i1 = imin(quads.size(), i + chunksize);
+            tasks[ntasks].quads = &quads;
             tasks[ntasks].td = td;
             tasks[ntasks].im = im_orig;
             tasks[ntasks].detections = detections;
@@ -1217,18 +1217,16 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
 
         srandom(0);
 
-        for (int i = 0; i < zarray_size(quads); i++) {
-            struct quad *quad;
-            zarray_get_volatile(quads, i, &quad);
+        for (int i = 0; i < quads.size(); i++) {
+            struct quad &quad = quads[i];
 
             const int bias = 100;
             int color = bias + (random() % (255-bias));
 
-            image_u8_draw_line(im_quads, quad->p[0][0], quad->p[0][1], quad->p[1][0], quad->p[1][1], color, 1);
-            image_u8_draw_line(im_quads, quad->p[1][0], quad->p[1][1], quad->p[2][0], quad->p[2][1], color, 1);
-            image_u8_draw_line(im_quads, quad->p[2][0], quad->p[2][1], quad->p[3][0], quad->p[3][1], color, 1);
-            image_u8_draw_line(im_quads, quad->p[3][0], quad->p[3][1], quad->p[0][0], quad->p[0][1], color, 1);
-
+            image_u8_draw_line(im_quads, quad.p[0][0], quad.p[0][1], quad.p[1][0], quad.p[1][1], color, 1);
+            image_u8_draw_line(im_quads, quad.p[1][0], quad.p[1][1], quad.p[2][0], quad.p[2][1], color, 1);
+            image_u8_draw_line(im_quads, quad.p[2][0], quad.p[2][1], quad.p[3][0], quad.p[3][1], color, 1);
+            image_u8_draw_line(im_quads, quad.p[3][0], quad.p[3][1], quad.p[0][0], quad.p[0][1], color, 1);
         }
 
         image_u8_write_pnm(im_quads, "debug_quads_fixed.pnm");
@@ -1382,9 +1380,10 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
 
             for (int j = 0; j < 4; j++) {
                 int k = (j + 1) & 3;
+                uint8_t arr[] = { static_cast<uint8_t>(rgb[0]), static_cast<uint8_t>(rgb[1]), static_cast<uint8_t>(rgb[2]) };
                 image_u8x3_draw_line(out,
                                      det->p[j][0], det->p[j][1], det->p[k][0], det->p[k][1],
-                                     (uint8_t[]) { rgb[0], rgb[1], rgb[2] });
+                                     arr);
             }
         }
 
@@ -1411,9 +1410,8 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
 
         image_u8_destroy(darker);
 
-        for (int i = 0; i < zarray_size(quads); i++) {
-            struct quad *q;
-            zarray_get_volatile(quads, i, &q);
+        for (int i = 0; i < quads.size(); i++) {
+            struct quad *q = &quads[i];
 
             float rgb[3];
             int bias = 100;
@@ -1437,14 +1435,11 @@ zarray_t *apriltag_detector_detect(apriltag_detector_t *td, image_u8_t *im_orig)
 
     timeprofile_stamp(td->tp, "debug output");
 
-    for (int i = 0; i < zarray_size(quads); i++) {
-        struct quad *quad;
-        zarray_get_volatile(quads, i, &quad);
-        matd_destroy(quad->H);
-        matd_destroy(quad->Hinv);
+    for (int i = 0; i < quads.size(); i++) {
+        struct quad &quad = quads[i];
+        matd_destroy(quad.H);
+        matd_destroy(quad.Hinv);
     }
-
-    zarray_destroy(quads);
 
     zarray_sort(detections, detection_compare_function);
     timeprofile_stamp(td->tp, "cleanup");
