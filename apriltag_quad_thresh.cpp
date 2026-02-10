@@ -37,6 +37,7 @@ either expressed or implied, of the Regents of The University of Michigan.
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 #include <vector>
+
 extern "C" {
 #include "apriltag.h"
 #include "common/image_types.h"
@@ -46,7 +47,7 @@ extern "C" {
 #include "common/timeprofile.h"
 #include "common/postscript_utils.h"
 #include "common/math_util.h"
-}
+
 #ifdef _WIN32
 static inline long int random(void)
 {
@@ -58,7 +59,7 @@ struct quad_task
 {
     std::vector<std::vector<cv::Point>> *clusters;
     int cidx0, cidx1; // [cidx0, cidx1)
-    std::vector<struct quad> *quads;
+    zarray_t *quads;
     apriltag_detector_t *td;
     int w, h;
 
@@ -705,7 +706,7 @@ static void do_quad_task(void *p)
     struct quad_task *task = (struct quad_task*) p;
 
     std::vector<std::vector<cv::Point>> &clusters = *(task->clusters);
-    std::vector<struct quad> *quads = task->quads;
+    zarray_t *quads = task->quads;
     apriltag_detector_t *td = task->td;
     int w = task->w, h = task->h;
 
@@ -728,7 +729,7 @@ static void do_quad_task(void *p)
 
         if (fit_quad(td, task->im, cluster, &quad, task->tag_width, task->normal_border, task->reversed_border)) {
             pthread_mutex_lock(&td->mutex);
-            quads->push_back(quad);
+            zarray_add(quads, &quad);
             pthread_mutex_unlock(&td->mutex);
         }
     }
@@ -1145,8 +1146,8 @@ image_u8_t *threshold_bayer(apriltag_detector_t *td, image_u8_t *im)
     return threshim;
 }
 
-std::vector<struct quad> fit_quads(apriltag_detector_t *td, int w, int h, std::vector<std::vector<cv::Point>>& clusters, image_u8_t* im) {
-    std::vector<struct quad> quads;
+zarray_t* fit_quads(apriltag_detector_t *td, int w, int h, std::vector<std::vector<cv::Point>>& clusters, image_u8_t* im) {
+    zarray_t *quads = zarray_create(sizeof(struct quad));
 
     bool normal_border = false;
     bool reversed_border = false;
@@ -1177,7 +1178,7 @@ std::vector<struct quad> fit_quads(apriltag_detector_t *td, int w, int h, std::v
         tasks[ntasks].cidx1 = imin(sz, i + chunksize);
         tasks[ntasks].h = h;
         tasks[ntasks].w = w;
-        tasks[ntasks].quads = &quads;
+        tasks[ntasks].quads = quads;
         tasks[ntasks].clusters = &clusters;
         tasks[ntasks].im = im;
         tasks[ntasks].tag_width = min_tag_width;
@@ -1195,7 +1196,7 @@ std::vector<struct quad> fit_quads(apriltag_detector_t *td, int w, int h, std::v
     return quads;
 }
 
-std::vector<struct quad> apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
+zarray_t *apriltag_quad_thresh(apriltag_detector_t *td, image_u8_t *im)
 {
     ////////////////////////////////////////////////////////
     // step 1. threshold the image, creating the edge image.
@@ -1235,10 +1236,10 @@ std::vector<struct quad> apriltag_quad_thresh(apriltag_detector_t *td, image_u8_
     ////////////////////////////////////////////////////////
     // step 3. process each connected component.
 
-    std::vector<struct quad> quads = fit_quads(td, w, h, contours, im);
+    zarray_t* quads = fit_quads(td, w, h, contours, im);
 
     if (td->debug) {
-        printf("Fitted %zu quads\n", quads.size());
+        printf("Fitted %d quads\n", zarray_size(quads));
         FILE *f = fopen("debug_lines.ps", "w");
         fprintf(f, "%%!PS\n\n");
 
@@ -1256,8 +1257,9 @@ std::vector<struct quad> apriltag_quad_thresh(apriltag_detector_t *td, image_u8_
 
         image_u8_destroy(im2);
 
-        for (int i = 0; i < quads.size(); i++) {
-            struct quad& q = quads[i];
+        for (int i = 0; i < zarray_size(quads); i++) {
+            struct quad *q;
+            zarray_get_volatile(quads, i, &q);
 
             float rgb[3];
             int bias = 100;
@@ -1267,11 +1269,11 @@ std::vector<struct quad> apriltag_quad_thresh(apriltag_detector_t *td, image_u8_
 
             fprintf(f, "%f %f %f setrgbcolor\n", rgb[0]/255.0f, rgb[1]/255.0f, rgb[2]/255.0f);
             fprintf(f, "%.15f %.15f moveto %.15f %.15f lineto %.15f %.15f lineto %.15f %.15f lineto %.15f %.15f lineto stroke\n",
-                    q.p[0][0], q.p[0][1],
-                    q.p[1][0], q.p[1][1],
-                    q.p[2][0], q.p[2][1],
-                    q.p[3][0], q.p[3][1],
-                    q.p[0][0], q.p[0][1]);
+                    q->p[0][0], q->p[0][1],
+                    q->p[1][0], q->p[1][1],
+                    q->p[2][0], q->p[2][1],
+                    q->p[3][0], q->p[3][1],
+                    q->p[0][0], q->p[0][1]);
         }
 
         fclose(f);
@@ -1280,4 +1282,5 @@ std::vector<struct quad> apriltag_quad_thresh(apriltag_detector_t *td, image_u8_
     timeprofile_stamp(td->tp, "fit quads to clusters");
 
     return quads;
+}
 }
